@@ -10,6 +10,7 @@ One file, Python stdlib only, SQLite FTS5. No LLM, no network, no server.
   python3 hotmem.py coverage            # sessions on disk vs in the index, per agent: is silence real?
 
 Options: ingest --budget SECONDS (stop cleanly, continue next run) | search --all (no demotion of automated runs)
+         search --recent DAYS [--deep] (recent sessions first, older ones only when needed)
          coverage --json, --ignore NAME[,NAME]
 Exit codes: 0 found / done / covered, 1 nothing found or a coverage gap, 2 bad usage,
             3 no readable index, 4 index stale, incomplete or empty, so "nothing found" proves nothing.
@@ -25,11 +26,14 @@ Why no distillation is required: the window is short (14 days), so raw sessions 
 sessions; it is an optional upgrade, not a precondition.
 
 Env: HOTMEM_DB (default ~/.hotmem/hotmem.db), HOTMEM_DAYS (default 14), HOTMEM_ROOTS (extra roots),
-     HOTMEM_STALE_HOURS (default 3: an index older than this is reported as stale).
+     HOTMEM_STALE_HOURS (default 3: an index older than this is reported as stale),
+     HOTMEM_NOTES, HOTMEM_RAW (off by default: folders of memory notes and of exported chats, see docs/).
 License MIT. github.com/tonydzi
 """
 import calendar
 import functools
+import glob
+import hashlib
 import heapq
 import json
 import os
@@ -38,6 +42,7 @@ import socket
 import sqlite3
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -62,6 +67,12 @@ DEFAULT_ROOTS = [
     ('codex', HOME / '.codex' / 'sessions'),
     ('gemini', HOME / '.gemini' / 'tmp'),
 ]
+NOTE_FILES = ('.md',)                            # read from HOTMEM_NOTES folders
+RAW_FILES = ('.md', '.txt', '.srt', '.vtt')      # read from HOTMEM_RAW folders
+RAW_JSON = 'HOTMEM_RAW: skipped %d JSON files. Convert them to text, or put JSONL chats into HOTMEM_ROOTS'
+TIMELESS = ('note', 'raw')                       # sources without an age limit: they do not leave the window or fade
+DATE = re.compile(r'(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)')     # an order number is not a date
+MAX_FILE = 20 * 1024 * 1024                      # a bigger note or export is reported as unreadable, not cut silently
 MAX_TEXT = 4000        # one index row holds at most this many characters
 MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
 INDEX_VERSION = '3'      # bump when parsing or masking changes what is stored, so existing indexes are rebuilt
@@ -96,11 +107,12 @@ SECRET_RE = re.compile(
     r'(\bsk-[A-Za-z0-9_-]{16,}|\b[sr]k_live_[A-Za-z0-9]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}'
     r'|\bglpat-[A-Za-z0-9_-]{16,}|\bnpm_[A-Za-z0-9]{30,}|\bhf_[A-Za-z0-9]{20,}|\bA[KS]IA[0-9A-Z]{16}'
     r'|\bxox[abeprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\b\d{8,10}:AA[A-Za-z0-9_-]{30,}'      # chat bot token
-    r'|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}'                                                       # JWT
-    r'|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----)', re.S)
+    r'|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})')                                                      # JWT
+KEY_BLOCK = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----', re.S)
+KEY_END = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
 # A plain substring test is much cheaper than the regex above, and most messages hold none of these.
 SECRET_HINTS = ('sk-', '_live_', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'AKIA',
-                'ASIA', 'xox', 'AIza', ':AA', 'eyJ', 'PRIVATE KEY')
+                'ASIA', 'xox', 'AIza', ':AA', 'eyJ')
 # Between a name and its value: optional quotes, Markdown marks or backslashes (JSON inside a string) around ':' or '='.
 _SEP = r'["\'`*\\]*\s*[:=]\**\s*["\'`*\\]*'
 # The value. Inside quotes it runs to the closing quote and may hold spaces.
@@ -156,6 +168,9 @@ def _mask_long(m):
 
 def mask_secrets(text):
     """Replace keys, tokens and passwords with [secret]. Best effort: see docs/secret-masking.md for what it misses."""
+    ends = [m.end() for m in KEY_END.finditer(text)] if 'PRIVATE KEY' in text else []
+    if ends:                                             # look no further than the last END: a file full of BEGIN lines
+        text = KEY_BLOCK.sub('[secret]', text[:ends[-1]]) + text[ends[-1]:]         # would take hours otherwise
     if any(h in text for h in SECRET_HINTS):
         text = SECRET_RE.sub('[secret]', text)
     low = text.lower()
@@ -165,18 +180,67 @@ def mask_secrets(text):
     return LONG_RUN.sub(_mask_long, text)
 
 
+def _folders(env):
+    """Folders named in one setting -> (present, missing). `*` works, for example ~/.claude/projects/*/memory."""
+    present, missing = [], []
+    for raw in os.environ.get(env, '').split(os.pathsep):
+        if not raw.strip():
+            continue
+        path = os.path.expanduser(raw)
+        # a folder that exists under this exact name wins, even when the name holds [ or *
+        found = [path] if os.path.isdir(path) or not glob.has_magic(path) else sorted(glob.glob(path))
+        dirs = [Path(p) for p in found if os.path.isdir(p)]
+        present += dirs
+        if not dirs:
+            missing.append(Path(path))
+        if glob.has_magic(path) and found != [path]:
+            missing += [Path(p) for p in _closed(path)]
+    return present, missing
+
+
+def _closed(pattern):
+    """Folders on the way of a pattern that cannot be opened, and links whose target is offline. glob skips both
+    without a word. Each step is really tried, because os.access does not know about Windows or macOS privacy rules."""
+    out, name = [], ''
+    part = pattern.rstrip(os.sep + (os.altsep or ''))
+    while True:
+        for p in sorted(glob.glob(part)):
+            try:
+                if os.path.islink(p) and not os.path.exists(p):
+                    out.append(p)
+                elif glob.has_magic(name):
+                    os.scandir(p).close()
+                elif name:
+                    os.stat(os.path.join(p, name))
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                out.append(p)
+        if not glob.has_magic(part):
+            return out
+        part, name = os.path.split(part)
+
+
+FOLDER_SETTINGS = (('HOTMEM_ROOTS', 'extra'), ('HOTMEM_NOTES', 'note'), ('HOTMEM_RAW', 'raw'))
+
+
 def missing_roots():
-    """Folders named in HOTMEM_ROOTS that are not there now: a typo, or a drive or sync folder that is offline."""
-    return [Path(raw).expanduser() for raw in os.environ.get('HOTMEM_ROOTS', '').split(os.pathsep)
-            if raw.strip() and not Path(raw).expanduser().is_dir()]
+    """[(setting, source, folder)] named in a setting but not there now: a typo, or a drive or sync folder that is
+    offline."""
+    return [(env, source, p) for env, source in FOLDER_SETTINGS for p in _folders(env)[1]]
 
 
 def roots():
-    out = [(n, p) for n, p in DEFAULT_ROOTS if p.is_dir()]
-    for raw in os.environ.get('HOTMEM_ROOTS', '').split(os.pathsep):
-        if raw.strip() and Path(raw).expanduser().is_dir():
-            out.append(('extra', Path(raw).expanduser()))
-    return out
+    """[(source, folder)] that ingest reads: agent folders first, then HOTMEM_ROOTS, notes and raw evidence."""
+    return [(n, p) for n, p in DEFAULT_ROOTS if p.is_dir()] \
+        + [(source, p) for env, source in FOLDER_SETTINGS for p in _folders(env)[0]]
+
+
+def _timeless_settings():
+    """The note and raw folder settings as one string, stored by ingest: a search with other settings can then tell."""
+    named = {env: [os.path.expanduser(raw) for raw in os.environ.get(env, '').split(os.pathsep) if raw.strip()]
+             for env, source in FOLDER_SETTINGS if source in TIMELESS}
+    return json.dumps({env: folders for env, folders in named.items() if folders}, sort_keys=True)
 
 
 def _ensure_db_dir():
@@ -292,19 +356,22 @@ def _iter_objects(path):
                     yield m
 
 
-def _chunks(text):
+def _chunks(text, most=MAX_CHUNKS):
     """Split one long message into rows of at most MAX_TEXT characters, cut at a newline or space so
-    words stay whole. Everything past MAX_TEXT * MAX_CHUNKS is dropped."""
-    out = []
-    while text and len(out) < MAX_CHUNKS:
-        if len(text) <= MAX_TEXT:
-            out.append(text)
+    words stay whole. Everything past MAX_TEXT * most is dropped."""
+    out, at = [], 0
+    while at < len(text) and len(out) < most:
+        end = at + MAX_TEXT
+        if len(text) <= end:
+            out.append(text[at:])
             break
-        cut = max(text.rfind('\n', 0, MAX_TEXT + 1), text.rfind(' ', 0, MAX_TEXT + 1))
-        if cut < MAX_TEXT // 2:                              # no good break point: hard cut
-            cut = MAX_TEXT
-        out.append(text[:cut].rstrip())
-        text = text[cut:].lstrip()
+        cut = max(text.rfind('\n', at, end + 1), text.rfind(' ', at, end + 1))
+        if cut < at + MAX_TEXT // 2:                         # no good break point: hard cut
+            cut = end
+        out.append(text[at:cut].rstrip())
+        at = cut
+        while at < len(text) and text[at].isspace():
+            at += 1
     return out
 
 
@@ -375,6 +442,43 @@ def parse_file(path):
     return {'session': session or path.stem, 'title': title, 'auto': auto, 'rows': out}
 
 
+def parse_text(path, source):
+    """Read one note or one exported chat or transcript -> the same dict as parse_file, with the file as one session.
+
+    What it keeps: the whole text, masked, with the file name in front so that a search can match it. The title comes
+    from the front matter (name: or title:), else the first heading, else the file name. A note is dated by its file. A
+    raw file is dated by the first YYYY-MM-DD in its front matter or name, else 'undated': the date of an exported file
+    is the day of the export. Raises ValueError for a file that is too big or is not text, and ingest names it."""
+    if not path.is_file():                                   # opening a named pipe would wait forever
+        raise ValueError('not a regular file')
+    with path.open('rb') as f:
+        data = f.read(MAX_FILE + 1)
+        mtime = os.fstat(f.fileno()).st_mtime
+    if len(data) > MAX_FILE:
+        raise ValueError('bigger than %d bytes' % MAX_FILE)
+    text = data.decode('utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8-sig', errors='replace')
+    if '\0' in text or text.count('\ufffd') * 100 > len(text):     # one bad byte is fine, an old code page is not
+        raise ValueError('not UTF-8 or UTF-16 text')
+    # NFC: macOS file names and some exports store a letter and its accent apart, and a search would then miss them
+    name, stem = unicodedata.normalize('NFC', path.name), unicodedata.normalize('NFC', path.stem)
+    text = unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n')).strip()
+    front = re.match(r'---\n(.*?)\n---(?:\n|$)', text, re.S)
+    head = front.group(1) if front else ''
+    named = re.search(r'(?mi)^(?:name|title):[ \t]*(\S.*)$', head) \
+        or re.search(r'(?m)^#{1,6}[ \t]+(\S.*)$', text[front.end():] if front else text)
+    title = mask_secrets(_plain(named.group(1).strip(' "\'') if named else stem))[:120]
+    if source == 'note':
+        ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(mtime))
+        # copies of one note in several project folders become one result
+        session = 'note:' + hashlib.sha256((name + '\n' + text).encode('utf-8', 'replace')).hexdigest()
+    else:
+        day = DATE.search(head) or DATE.search(name)
+        ts, session = day.group(0) if day else 'undated', 'raw:' + str(path)
+    body = mask_secrets(_plain(stem + '\n' + text)) if text else ''
+    return {'session': session, 'title': title, 'auto': False,
+            'rows': [(source, chunk, ts) for chunk in _chunks(body, most=MAX_FILE)]}
+
+
 # ---------- ingest ----------
 
 def _get(con, key):
@@ -439,30 +543,45 @@ def _release_lock(token):
         pass
 
 
-def _walk(root, cutoff, errors):
+def _why(e):
+    """A short reason for an unreadable file or folder, masked, on one line."""
+    text = getattr(e, 'strerror', None) or '%s: %s' % (type(e).__name__, e)
+    return ' '.join(mask_secrets(_plain(text)).split())[:120]
+
+
+def _walk(root, cutoff, errors, source=''):
     """Yield (path, mtime, size) of session-like files under root modified since cutoff. Unreadable folders go to
-    errors. Other files are skipped by name, before the slower stat call."""
+    errors, a dict of path -> reason. Other files are skipped by name, before the slower stat call. For notes and raw evidence the age does not
+    count, and hidden files and folders (.git, .obsidian) are skipped."""
+    timeless = source in TIMELESS
+    exts = ('.jsonl', '.json', '.jsonl.zst', '.jsonl.gz', '.db')
+    if timeless:
+        exts = NOTE_FILES if source == 'note' else RAW_FILES + exts[:4]
     def bad(e):
-        errors.append(str(e.filename or root))
-    for folder, _, names in os.walk(str(root), onerror=bad):
+        errors[str(e.filename or root)] = _why(e)
+    for folder, subdirs, names in os.walk(str(root), onerror=bad):
+        if timeless:
+            subdirs[:] = [d for d in subdirs if not d.startswith('.')]
         for name in names:
-            if not name.lower().endswith(('.jsonl', '.json', '.jsonl.zst', '.jsonl.gz', '.db')):
+            if not name.lower().endswith(exts) or (timeless and name.startswith('.')):
                 continue
             path = os.path.join(folder, name)
             try:
                 st = os.stat(path)
             except FileNotFoundError:                         # deleted while we walk
                 continue
-            except OSError:
-                errors.append(path)
+            except OSError as e:
+                errors[path] = _why(e)
                 continue
-            if st.st_mtime >= cutoff:
+            if timeless or st.st_mtime >= cutoff:
                 yield path, st.st_mtime, st.st_size
 
 
 def _wanted(source, path):
     """Is this a file that ingest reads? In extra folders a .json file counts only when its path says it is a chat."""
     low = path.lower()
+    if source in TIMELESS:
+        return low.endswith(NOTE_FILES if source == 'note' else RAW_FILES)
     return low.endswith('.jsonl') or (low.endswith('.json') and (source != 'extra' or 'chat' in low))
 
 
@@ -498,20 +617,27 @@ def _ingest(con, quiet, budget):
         _put(con, 'index_version', INDEX_VERSION)
         _put(con, 'incomplete', '{}')
         con.commit()
-    found, errors = {}, []
+    found, errors, raw_json = {}, {}, 0
     for source, root in roots():
-        for path, mtime, size in _walk(root, cutoff, errors):
+        for path, mtime, size in _walk(root, cutoff, errors, source):
             if _wanted(source, path):
                 found.setdefault(path, (source, mtime, size))
+            elif source == 'raw' and path not in found:      # HOTMEM_ROOTS may read the same folder
+                raw_json += 1
     known = {p: (m, s, v) for p, m, s, v in con.execute('SELECT path, mtime, size, ver FROM files')}
+    ageless = dict(con.execute("SELECT path, source FROM files WHERE source IN ('note', 'raw')"))
     # A folder that is offline or unreadable now is not proof that its sessions were deleted: keep them until they age out.
-    offline = tuple(str(p).rstrip(os.sep) + os.sep for p in missing_roots() + errors)
+    # For a pattern such as projects/*/memory that is everything below the part before the first `*`.
+    gone = [re.split(r'[^\\/]*[*?\[]', str(p))[0] for _, _, p in missing_roots()]
+    offline = tuple(p.rstrip('\\/') + os.sep for p in gone + list(errors))
     for key, (mtime, _, ver) in known.items():           # aged out of the window or deleted
         kept = key in errors or key.startswith(offline)
-        if key not in found and not (kept and mtime >= cutoff and ver == INDEX_VERSION):
+        if key not in found and not (kept and (key in ageless or mtime >= cutoff) and ver == INDEX_VERSION):
             _drop(con, key)
             con.execute('DELETE FROM files WHERE path=?', (key,))
-    todo = [k for k, (_, m, s) in found.items() if known.get(k) != (m, s, INDEX_VERSION)]
+    # a folder moved from HOTMEM_RAW to HOTMEM_NOTES or back: the same files need the other label
+    todo = [k for k, (source, m, s) in found.items() if known.get(k) != (m, s, INDEX_VERSION)
+            or ageless.get(k, source) != source]
     todo.sort(key=lambda k: found[k][1], reverse=True)   # newest first: an interrupted run has read the useful part
     if todo:
         _put(con, 'incomplete', json.dumps({'done': 0, 'total': len(todo)}))
@@ -524,9 +650,9 @@ def _ingest(con, quiet, budget):
         source, mtime, size = found[key]
         try:
             key.encode('utf-8')                          # a file name that is not valid text cannot be stored
-            s = parse_file(Path(key))
-        except Exception:                                # one broken or locked file must not stop the others
-            errors.append(key)
+            s = parse_text(Path(key), source) if source in TIMELESS else parse_file(Path(key))
+        except Exception as e:                           # one broken or locked file must not stop the others
+            errors[key] = _why(e)
             if known.get(key, ('', '', INDEX_VERSION))[2] != INDEX_VERSION:
                 _drop(con, key)                          # its old rows were masked by older rules: do not keep them
                 con.execute('DELETE FROM files WHERE path=?', (key,))
@@ -555,7 +681,10 @@ def _ingest(con, quiet, budget):
         return NOT_CURRENT
     _put(con, 'last_ingest', str(t0))                    # the start: anything written later is not in the index
     _put(con, 'window_days', str(DAYS))
-    _put(con, 'read_errors', json.dumps(errors))
+    unread = ['%s (%s)' % (_plain(p), why) for p, why in errors.items()]
+    _put(con, 'read_errors', json.dumps(unread))
+    _put(con, 'raw_json', str(raw_json))
+    _put(con, 'timeless', _timeless_settings())
     con.execute("DELETE FROM meta WHERE key='incomplete'")
     con.commit()
     if _get(con, 'compact'):                             # wipe text stored by older masking rules from free pages too
@@ -566,10 +695,13 @@ def _ingest(con, quiet, budget):
         con.commit()
     if not quiet:
         print('ok: %d files in window, %d re-indexed, %.1fs' % (len(found), done, time.time() - t0))
-        if errors:
-            print('could not read %d files or folders, see: hotmem.py coverage' % len(errors))
-        for p in missing_roots():
-            print('HOTMEM_ROOTS folder not found: %s' % p)
+        if unread:
+            print('could not read %d files or folders, see: hotmem.py coverage' % len(unread))
+            print('\n'.join(['  ' + line for line in unread[:5]] + ['  ...'] * (len(unread) > 5)))
+        if raw_json:
+            print(RAW_JSON % raw_json)
+        for env, _, p in missing_roots():
+            print('%s folder not found or not open to you: %s' % (env, p))
     return OK
 
 
@@ -612,10 +744,15 @@ def health(con):
     window = _get(con, 'window_days')
     if window and float(window) < DAYS:
         problems.append('index covers %g days, you asked for %g' % (float(window), DAYS))
+    if last is not None and _timeless_settings() not in ('{}', _get(con, 'timeless')):
+        problems.append('HOTMEM_NOTES or HOTMEM_RAW is not what the last ingest used: run ingest with the same setting')
     bad = json.loads(_get(con, 'read_errors') or '[]')
     if bad:
-        notes.append('%d files or folders could not be read' % len(bad))
-    notes += ['HOTMEM_ROOTS folder not found: %s' % p for p in missing_roots()]
+        notes.append('%d files or folders could not be read, the first is %s' % (len(bad), _plain(bad[0])))
+    raw_json = int(_get(con, 'raw_json') or 0)
+    if raw_json:
+        notes.append(RAW_JSON % raw_json)
+    notes += ['%s folder not found or not open to you: %s' % (env, p) for env, _, p in missing_roots()]
     return {'last': last, 'problems': problems, 'notes': notes}
 
 
@@ -647,10 +784,21 @@ def _fts_query(q):
     return ' OR '.join(_terms(q))
 
 
-def search(q, n=8, everything=False):
+def _group(source, last_days, recent):
+    """Which part of the answer a session belongs to: 'main', 'older' (only with --recent) or 'raw'."""
+    if source == 'raw':
+        return 'raw'
+    return 'older' if recent is not None and source != 'note' and last_days > recent else 'main'
+
+
+def search(q, n=8, everything=False, recent=None):
     """-> (hits, last ingest). A row that holds all the words of the query beats a row that repeats one of them: the
     text score is multiplied by the squared share of matched words. Automated runs are weighted down and repeats of
-    the same run are folded into one hit, unless everything=True."""
+    the same run are folded into one hit, unless everything=True.
+
+    Hits come in groups, each ranked on its own and cut to n: hit['group'] is 'main', 'older' or 'raw', and
+    hit['group_size'] counts the sessions of the group before the cut. Raw evidence is a group of its own, so an archive
+    cannot push sessions out. With recent=DAYS, sessions whose last message is older than that become 'older'."""
     if not DB.exists():
         return [], None
     con = connect()
@@ -677,7 +825,8 @@ def search(q, n=8, everything=False):
                    FROM fts JOIN rows r ON r.rid = fts.rowid LEFT JOIN files f ON f.path = r.path
                    WHERE fts MATCH ?''', (fq,)):
             words = matched.get(rid, 1)
-            score = -s / (1 + _age_days(ts, path, now) / 7.0)     # relevance, gently decayed by age
+            # relevance, gently decayed by age; notes and raw evidence do not fade
+            score = -s / (1 + (0 if source in TIMELESS else _age_days(ts, path, now) / 7.0))
             score *= (words / len(terms)) ** 2
             if auto and not everything:
                 score *= AUTO_WEIGHT
@@ -687,38 +836,76 @@ def search(q, n=8, everything=False):
                 heapq.heappush(heap, item)
             elif item > heap[0]:
                 heapq.heapreplace(heap, item)
-        # the best 400 of those rows overall, so a session with many long, chunked messages cannot fill the
-        # candidate limit and push other sessions out
-        kept = heapq.nlargest(400, ((it, session) for session, heap in top.items() for it in heap))
-        best = {}
-        for (score, nrid, path, source, ts, title, auto, words), session in kept:
-            b = best.get(session)
-            if b is None:
-                best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
-                                 'title': title, 'rid': -nrid, 'session': session, 'auto': bool(auto),
-                                 'matched': words, 'terms': len(terms), 'similar': 0}
-            else:
-                b['hits'] += 1
-                b['auto'] = b['auto'] and bool(auto)
-        # rank and cap to n first, so snippet() (one FTS MATCH each) runs only for the sessions returned
-        ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
-        if not everything:
-            ranked = _fold_repeats(ranked)
+        # the date of the last message of each file: a copied or synced file has a new file date and old messages
+        ends = dict(con.execute('''SELECT path, MAX(CASE WHEN ts GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'
+                                   THEN ts END) FROM rows GROUP BY path''')) if recent is not None else {}
+        groups = {'main': {}, 'older': {}, 'raw': {}}
+        for session, heap in top.items():
+            age = min(_age_days(ends.get(it[2]), it[2], now) for it in heap) if ends else 0
+            groups[_group(heap[0][3], age, recent)][session] = heap
         out = []
-        for b in ranked:
-            if len(out) >= n:
-                break
-            row = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14), text FROM fts WHERE fts MATCH ? AND rowid = ?",
-                              (fq, b.pop('rid'))).fetchone()
-            if row is None:                              # not expected inside one transaction; skip, do not crash
-                continue
-            clean = mask_secrets(row[1])                 # rows of an index built by 1.0 may still hold a key
-            b['snippet'] = row[0] if clean == row[1] else clean[:200]
-            b['title'] = mask_secrets(b['title'])
-            out.append(b)
+        for group, sessions in groups.items():
+            ranked = _rank(sessions, len(terms))
+            if not everything:
+                ranked = _fold_repeats(ranked)
+            if group == 'main':
+                ranked = _leave_room(ranked, n)
+            left = n
+            for b in ranked:
+                if not left:
+                    break
+                row = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14), text FROM fts WHERE fts MATCH ? AND rowid = ?",
+                                  (fq, b.pop('rid'))).fetchone()
+                if row is None:                          # not expected inside one transaction; skip, do not crash
+                    continue
+                left -= 1
+                clean = mask_secrets(row[1])             # rows of an index built by 1.0 may still hold a key
+                b['snippet'] = row[0] if clean == row[1] else clean[:200]
+                b['title'] = mask_secrets(b['title'])
+                b['group'], b['group_size'] = group, len(ranked)
+                if ends:
+                    b['last_days'] = min(_age_days(ends.get(p), p, now) for p in b['paths'])
+                    b['file_date'] = all(_ts_epoch(ends.get(p)) is None for p in b['paths'])
+                out.append(b)
     finally:
         con.close()
     return out, last and float(last[0])
+
+
+def _rank(top, terms):
+    """{session: its best rows} -> one hit per session, best first."""
+    # the best 400 of those rows overall, so a session with many long, chunked messages cannot fill the
+    # candidate limit and push other sessions out
+    kept = heapq.nlargest(400, ((it, session) for session, heap in top.items() for it in heap))
+    best = {}
+    for (score, nrid, path, source, ts, title, auto, words), session in kept:
+        b = best.get(session)
+        if b is None:
+            best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts, 'title': title,
+                             'rid': -nrid, 'session': session, 'auto': bool(auto), 'matched': words, 'terms': terms,
+                             'most': words, 'paths': {path}, 'similar': 0}
+        else:
+            b['hits'] += 1
+            b['auto'] = b['auto'] and bool(auto)
+            b['most'] = max(b['most'], words)
+            b['paths'].add(path)
+    # rank before the cut to n, so snippet() (one FTS MATCH each) runs only for the sessions returned
+    return sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
+
+
+def _leave_room(ranked, n):
+    """Notes do not fade with age, so a folder of them could fill all n places. Notes after the best n // 2 (at least
+    one) go behind the sessions; they are still shown when places are left. Without notes nothing moves."""
+    notes = [b for b in ranked if b['source'] == 'note'][max(1, n // 2):]
+    late = {b['session'] for b in notes}
+    return [b for b in ranked if b['session'] not in late] + notes
+
+
+def recent_is_enough(hits, everything=False):
+    """Does a recent session answer the query on its own? Yes when one message holds two thirds of the words, rounded
+    up. An automated run does not count, because a nightly job would answer every time; nor does a note."""
+    return any(h['group'] == 'main' and h['source'] != 'note' and h['most'] * 3 >= h['terms'] * 2
+               and (everything or not h['auto']) for h in hits)
 
 
 def _fold_repeats(ranked):
@@ -757,14 +944,33 @@ def _age_days(ts, path, now):
         return DAYS
 
 
-def _fmt(hits, last, state=None):
+def _scope():
+    """What an answer covers, in words."""
+    on = {source for source, _ in roots()}
+    return 'last %d days%s%s' % (DAYS, ', notes' if 'note' in on else '', ', raw evidence' if 'raw' in on else '')
+
+
+GROUP_TITLES = {'older': 'older sessions:', 'raw': 'raw evidence (exported text, nobody checked or summarised it):'}
+
+
+def _fmt(hits, last, state=None, recent=None):
     age = _ago(max(0, time.time() - last)) + ' ago' if last else 'never'
-    lines = ['hot search (last %d days, index built %s):' % (DAYS, age)]
+    lines = ['hot search (%s, index built %s):' % (_scope(), age)]
     lines += _warnings(state)
+    group = 'main'
+    if recent is not None:
+        lines.append('recent, last message within %g days:' % recent)
+        if not any(h['group'] == 'main' for h in hits):
+            lines.append('  nothing')
     for h in hits:
+        if h['group'] != group:
+            group = h['group']
+            lines.append(GROUP_TITLES[group])
         tags = [h['source']] + (['auto'] if h['auto'] else []) + [(h['ts'] or '')[:16]]
         if h['terms'] > 1:
             tags.append('%d/%d words' % (h['matched'], h['terms']))
+        if 'last_days' in h and h['source'] not in TIMELESS:
+            tags.append('%s %s ago' % ('file date' if h['file_date'] else 'last message', _ago(h['last_days'] * 86400)))
         title = h['title'][:80] + (' (+%d similar runs)' % h['similar'] if h['similar'] else '')
         lines.append('- [%s] %s | %s | %s' % (' · '.join(tags), title, h['snippet'].replace('\n', ' '), h['path']))
     return '\n'.join(lines)
@@ -782,26 +988,47 @@ def _state():
         con.close()
 
 
+def _shown_and_hidden(hits, deep, everything):
+    """Split the hits of a --recent search: what to print, and one line about what was left out ('' when nothing)."""
+    if deep or not recent_is_enough(hits, everything):
+        return hits, ''
+    shown = [h for h in hits if h['group'] == 'main']
+    sizes = {h['group']: h['group_size'] for h in hits}
+    left = ['%s: %d' % (name, sizes[g]) for g, name in (('older', 'older sessions'), ('raw', 'raw files')) if g in sizes]
+    return shown, 'not shown, but matching at least one word: %s. Add --deep to see them' % ', '.join(left) if left else ''
+
+
 def search_cli(args):
-    everything = '--all' in args
-    q = ' '.join(a for a in args if a != '--all')
+    everything, deep, recent = '--all' in args, '--deep' in args, None
+    args = [part for a in args if a not in ('--all', '--deep')
+            for part in (a.split('=', 1) if a.startswith('--recent=') else [a])]
+    if '--recent' in args:
+        i = args.index('--recent')
+        if i + 1 < len(args) and re.fullmatch(r'\d+(\.\d+)?', args[i + 1]):
+            recent = float(args[i + 1])
+            del args[i:i + 2]
+    if '--recent' in args or (deep and recent is None):
+        print('usage: hotmem.py search [--all] [--recent DAYS [--deep]] WORDS')
+        return USAGE
+    q = ' '.join(args)
     if not DB.exists():
         print('no index at %s, so this is not an answer. Run: python3 hotmem.py ingest' % DB)
         return NO_INDEX
     if not _terms(q):
         print('nothing found: the query has no searchable words (3+ letters, or an upper-case pair like CI)')
         return USAGE
-    hits, last = search(q, everything=everything)
+    hits, last = search(q, everything=everything, recent=recent)
     state = _state()
     if hits:
-        print(_fmt(hits, last, state))
+        shown, hidden = _shown_and_hidden(hits, deep, everything) if recent is not None else (hits, '')
+        print(_fmt(shown, last, state, recent) + ('\n' + hidden if hidden else ''))
         return OK
     if state['problems'] or state['notes']:                # an unread folder or file may hold the answer
         print('nothing found, but the index cannot prove absence:')
         print('\n'.join(_warnings(state)))
         print('Run: python3 hotmem.py ingest, then search again')
         return NOT_CURRENT
-    print('nothing found in the last %d days (index built %s ago)' % (DAYS, _ago(max(0, time.time() - last))))
+    print('nothing found in the %s (index built %s ago)' % (_scope(), _ago(max(0, time.time() - last))))
     print('\n'.join(_warnings(state) + ['This covers indexed folders only: python3 hotmem.py coverage']))
     return NOTHING
 
@@ -814,7 +1041,7 @@ def coverage_rows(con, last):
     It walks the disk again and does not trust what ingest reported about itself.
       pending  changed after the last finished ingest: the next ingest picks it up
       missing  older than that ingest and still not in the index: a real hole
-      unread   compressed sessions that hotmem.py cannot open"""
+      unread   files hotmem.py cannot open: compressed sessions, JSON in a HOTMEM_RAW folder"""
     cutoff = time.time() - DAYS * 86400
     known = {p: (m, s) for p, m, s in con.execute('SELECT path, mtime, size FROM files')}
     with_text = {p for (p,) in con.execute('SELECT DISTINCT path FROM rows')}
@@ -822,14 +1049,15 @@ def coverage_rows(con, last):
     scan = roots()
     present = {n for n, _ in scan}
     for source, root in scan:
-        errors = []
+        errors = {}
         r = {'agent': source, 'folder': str(root), 'on_disk': 0, 'indexed': 0, 'pending': 0, 'missing': 0, 'unread': 0}
         texts = 0
-        for path, mtime, size in _walk(root, cutoff, errors):
+        for path, mtime, size in _walk(root, cutoff, errors, source):
             if path in seen:
                 continue
             seen.add(path)
-            if path.lower().endswith(('.jsonl.zst', '.jsonl.gz')):
+            low = path.lower()
+            if low.endswith(('.jsonl.zst', '.jsonl.gz')) or (source == 'raw' and low.endswith(('.jsonl', '.json'))):
                 r['on_disk'] += 1
                 r['unread'] += 1
             elif _wanted(source, path):
@@ -848,14 +1076,14 @@ def coverage_rows(con, last):
         if name not in present:
             out.append({'agent': name, 'folder': str(root), 'on_disk': 0, 'indexed': 0, 'pending': 0, 'missing': 0,
                         'unread': 0, 'status': 'no folder'})
-    for root in missing_roots():
-        out.append({'agent': 'extra', 'folder': str(root), 'on_disk': 0, 'indexed': 0, 'pending': 0, 'missing': 0,
+    for _, source, root in missing_roots():
+        out.append({'agent': source, 'folder': str(root), 'on_disk': 0, 'indexed': 0, 'pending': 0, 'missing': 0,
                     'unread': 0, 'status': 'OFFLINE'})
     for name, rel, pattern, kind in OTHER_AGENTS:
         root = HOME / rel
         if not root.is_dir():
             continue
-        n = sum(1 for path, _, _ in _walk(root, cutoff, []) if path not in seen
+        n = sum(1 for path, _, _ in _walk(root, cutoff, {}) if path not in seen
                 and re.fullmatch(pattern, os.path.basename(path)))
         if n:
             out.append({'agent': name, 'folder': str(root), 'on_disk': n, 'indexed': 0, 'pending': 0, 'missing': n,
@@ -917,7 +1145,8 @@ def hook():
         try:
             if DB.exists():
                 found, last = search(prompt[:300], n=4)
-                hits = [h for h in found if h['session'] != sid][:3]      # a resumed session must not find itself
+                # a resumed session must not find itself; raw evidence is too noisy to push into a prompt unasked
+                hits = [h for h in found if h['session'] != sid and h['group'] == 'main'][:3]
                 state = _state()
                 problems = state['problems']
         except sqlite3.Error as e:

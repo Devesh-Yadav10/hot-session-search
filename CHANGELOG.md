@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `search --recent DAYS [--deep]`: sessions with a recent last message first, older ones only when nothing recent fits or on request ([docs/recent-first.md](docs/recent-first.md)).
+- `HOTMEM_NOTES`: folders of Markdown memory notes, searched next to sessions and labelled `note` ([docs/notes-and-raw-evidence.md](docs/notes-and-raw-evidence.md)).
+- `HOTMEM_RAW`: folders of exported chats and transcripts, in a part of their own and labelled `raw` ([docs/notes-and-raw-evidence.md](docs/notes-and-raw-evidence.md)).
+- `ingest` names the first five files or folders it could not read, each with a short reason; `search` and `stats` name the first one.
+- JSON files skipped in a `HOTMEM_RAW` folder are remembered: an empty answer then returns 4 and says to convert them to text.
+- `HOTMEM_ROOTS` accepts `*` in a path.
+
+### Changed
+
+- The message about a missing `HOTMEM_ROOTS` folder now ends in "not found or not open to you".
+- `--recent` and `--deep` are options of `search` and no longer search words.
+
+### Fixed
+
+- A file with thousands of private key headers and no end line stalled `ingest`: 1 MB took over a minute, now under a second.
+
 ## 1.1.0
 
 The first `ingest` after the upgrade reads every session file again.

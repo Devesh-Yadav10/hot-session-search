@@ -36,13 +36,13 @@ exit 3
 | 1 | nothing found, index is current | | |
 | 2 | bad usage, or no searchable words | bad usage | |
 | 3 | no index, or it cannot be opened | index cannot be opened | no index, or it cannot be opened |
-| 4 | nothing found, and the index is stale, incomplete or empty, or a folder or file could not be read | stopped at its time budget | index is stale, incomplete or empty |
+| 4 | nothing found, and the index is stale, incomplete or empty, or a folder or file could not be read or was skipped | stopped at its time budget | index is stale, incomplete or empty |
 
 `coverage` has [its own table](coverage.md).
 
 ## How it works
 
-The age counts from the **start** of the last ingest that ran to the end, because later messages may not be in it. An index older than `HOTMEM_STALE_HOURS` (default 3: the suggested 2-hour schedule plus an hour) is stale. An index built with a shorter `HOTMEM_DAYS` than you ask for is reported as well. An index without a single session file proves nothing either.
+The age counts from the **start** of the last ingest that ran to the end, because later messages may not be in it. An index older than `HOTMEM_STALE_HOURS` (default 3: the suggested 2-hour schedule plus an hour) is stale. An index built with a shorter `HOTMEM_DAYS` than you ask for is reported as well. An index without a single session file proves nothing either. The same goes for a search with `HOTMEM_NOTES` or `HOTMEM_RAW` set when the last ingest [had other values](notes-and-raw-evidence.md).
 
 The Claude Code hook uses the same check. When it finds nothing in an index it cannot trust, it says so once per session and tries again on the next prompt. A search that found nothing in a current index stays silent. The hook always exits with 0.
 
@@ -51,7 +51,7 @@ The Claude Code hook uses the same check. When it finds nothing in an index it c
 - **Changed since 1.0:** `search` used to return 0 when nothing was found. Scripts running under `set -e` need `|| true` or a check of the code.
 - A search during a running ingest can return 4. Repeat it when the ingest is done.
 - Exit code 1 covers the indexed folders only. [Coverage](coverage.md) tells you which folders those are.
-- One session file that can never be read turns every empty answer into 4. `coverage` names it: repair it, delete it or move it out of the folder.
+- One session file that can never be read turns every empty answer into 4. `ingest` names the first five: repair it, delete it or move it out of the folder.
 
 ## Undo
 

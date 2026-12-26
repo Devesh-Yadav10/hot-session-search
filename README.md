@@ -74,7 +74,7 @@ On the first real prompt of each session it injects the top 3 related past sessi
 
 An empty answer is only worth something if you know what was searched, so 1.1 tells the cases apart. Changes since 1.0 are in [CHANGELOG.md](CHANGELOG.md).
 
-**Freshness and exit codes.** `search` returns 0 when it found something, 1 when nothing was found in a current index, 3 when there is no readable index, and 4 when an empty answer proves nothing: the index is stale, incomplete or empty, or a folder or file could not be read. [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md)
+**Freshness and exit codes.** `search` returns 0 when it found something, 1 when nothing was found in a current index, 3 when there is no readable index, and 4 when an empty answer proves nothing: the index is stale, incomplete or empty, or a folder or file could not be read or was skipped. [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md)
 
 **Coverage.** `python3 hotmem.py coverage` compares the session files on disk with the index, per agent. It also names agents on this machine that are not searched at all. [docs/coverage.md](docs/coverage.md)
 
@@ -85,6 +85,16 @@ An empty answer is only worth something if you know what was searched, so 1.1 te
 **Ranking.** A message with all your words beats a message repeating one of them. Automated runs are marked `auto`, ranked below human sessions and folded when they repeat; `search --all` turns this off. [docs/ranking.md](docs/ranking.md)
 
 **Secret masking.** Tokens, passwords and private keys are replaced with `[secret]` before text enters the index. It is a filter, not a guarantee. [docs/secret-masking.md](docs/secret-masking.md)
+
+## Optional: recent first, notes and raw evidence
+
+All three are off by default and leave a plain search as it is.
+
+**Recent first.** With a long window, `search --recent 7 "invoice export"` answers from sessions whose last message is at most 7 days old. Older ones open only when nothing recent fits, or with `--deep`. [docs/recent-first.md](docs/recent-first.md)
+
+**Memory notes.** `HOTMEM_NOTES="~/.claude/projects/*/memory"` puts the Markdown notes of all your projects next to the sessions, labelled `note`. [docs/notes-and-raw-evidence.md](docs/notes-and-raw-evidence.md)
+
+**Raw evidence.** `HOTMEM_RAW="~/exports"` searches exported chats and transcripts, printed in a part of their own and labelled `raw`. [docs/notes-and-raw-evidence.md](docs/notes-and-raw-evidence.md)
 
 ## Several machines, all harnesses, one search
 
@@ -105,6 +115,8 @@ python3 hotmem.py ingest && python3 hotmem.py coverage
 |---|---|---|
 | `HOTMEM_DAYS` | `14` | window in days (by file modification time) |
 | `HOTMEM_ROOTS` | none | extra folders to index |
+| `HOTMEM_NOTES` | none | folders of Markdown memory notes, no age limit |
+| `HOTMEM_RAW` | none | folders of exported chats and transcripts as text, no age limit |
 | `HOTMEM_STALE_HOURS` | `3` | an index older than this is reported as stale |
 | `HOTMEM_DB` | `~/.hotmem/hotmem.db` | index file; delete it to rebuild from scratch |
 
@@ -121,13 +133,15 @@ python3 hotmem.py ingest && python3 hotmem.py coverage
 - Windows and Linux: run on macOS only (Python 3.9 and 3.11).
 - Session formats of grok, mistral-vibe, kimi, muse and zcode were not tried with the parser. `hotmem.py coverage` shows `NO TEXT` when a format is not understood.
 - Secret masking is best effort: a password written in plain prose is not recognised.
+- `--recent`, `HOTMEM_NOTES` and `HOTMEM_RAW` were tested on invented files only. The two-thirds rule that decides when a recent session is enough was not measured on real questions, and no person outside the project has reviewed this code yet.
 - Four other model families read version 1.1.0. One (OpenAI) objected; its findings are fixed; it has read all of the fixes except the last one, for a chat file whose `messages` is not a list.
+- Two model families read `--recent`, `HOTMEM_NOTES` and `HOTMEM_RAW`: Qwen had no objection, OpenAI did. Its findings are fixed and have not been sent back.
 
 Found something? The [open issues](https://github.com/tonydzi/hot-session-search/issues) are free to take, and pull requests are welcome.
 
 ## How it is built
 
-`hotmem.py` (about 1000 lines): walks the roots, parses each JSONL message (Claude Code, Codex rollout, Gemini chat, generic `role/content`), skips injected system instructions, stores messages in SQLite FTS5, ranks by BM25 with a gentle age decay and the share of matched words, groups hits by session. Tests: `python3 -m unittest` and `python3 -m unittest discover -s tests`, standard library only. This is a one-file distillation of a larger hot-memory engine that runs across several machines.
+`hotmem.py` (about 1200 lines): walks the roots, parses each JSONL message (Claude Code, Codex rollout, Gemini chat, generic `role/content`), reads notes and raw text files whole, skips injected system instructions, stores messages in SQLite FTS5, ranks by BM25 with a gentle age decay and the share of matched words, groups hits by session. Tests: `python3 -m unittest` and `python3 -m unittest discover -s tests`, standard library only. This is a one-file distillation of a larger hot-memory engine that runs across several machines.
 
 ## Contributors
 
