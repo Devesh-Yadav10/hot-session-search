@@ -278,9 +278,12 @@ def _iter_objects(path):
     else:                                                   # .json: a chat file with a list of messages
         try:
             data = json.loads(path.read_text(encoding='utf-8-sig', errors='replace'))
-        except (ValueError, RecursionError):
-            return
+        except RecursionError as e:
+            raise ValueError('nested too deeply') from e
+        # A broken file raises: ingest then reports it as unreadable and tries again next time.
         msgs = data.get('messages') if isinstance(data, dict) else data
+        if msgs is not None and not isinstance(msgs, list):
+            raise ValueError('messages is not a list')
         if isinstance(msgs, list):
             sid = data.get('sessionId', '') if isinstance(data, dict) else ''
             for m in msgs:
@@ -793,7 +796,7 @@ def search_cli(args):
     if hits:
         print(_fmt(hits, last, state))
         return OK
-    if state['problems']:
+    if state['problems'] or state['notes']:                # an unread folder or file may hold the answer
         print('nothing found, but the index cannot prove absence:')
         print('\n'.join(_warnings(state)))
         print('Run: python3 hotmem.py ingest, then search again')

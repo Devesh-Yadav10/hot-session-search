@@ -89,6 +89,7 @@ class FreshnessTest(HotmemTest):
         os.rename(str(self.sessions), str(self.home / 'unplugged'))
         self.assertIn('folder not found', self.run_cli('ingest'))
         self.assertIn('folder not found', self.run_cli('search', 'quokka', rc=0))
+        self.assertIn('cannot prove absence', self.run_cli('search', 'wombat', rc=4))
 
 
 if __name__ == '__main__':

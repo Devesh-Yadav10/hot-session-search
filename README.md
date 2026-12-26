@@ -74,7 +74,7 @@ On the first real prompt of each session it injects the top 3 related past sessi
 
 An empty answer is only worth something if you know what was searched, so 1.1 tells the cases apart. Changes since 1.0 are in [CHANGELOG.md](CHANGELOG.md).
 
-**Freshness and exit codes.** `search` returns 0 when it found something, 1 when nothing was found in a current index, 3 when there is no readable index, and 4 when the index is stale, incomplete or empty and an empty answer proves nothing. [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md)
+**Freshness and exit codes.** `search` returns 0 when it found something, 1 when nothing was found in a current index, 3 when there is no readable index, and 4 when an empty answer proves nothing: the index is stale, incomplete or empty, or a folder or file could not be read. [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md)
 
 **Coverage.** `python3 hotmem.py coverage` compares the session files on disk with the index, per agent. It also names agents on this machine that are not searched at all. [docs/coverage.md](docs/coverage.md)
 
@@ -121,7 +121,7 @@ python3 hotmem.py ingest && python3 hotmem.py coverage
 - Windows and Linux: run on macOS only (Python 3.9 and 3.11).
 - Session formats of grok, mistral-vibe, kimi, muse and zcode were not tried with the parser. `hotmem.py coverage` shows `NO TEXT` when a format is not understood.
 - Secret masking is best effort: a password written in plain prose is not recognised.
-- Version 1.1.0 was reviewed by a second agent of the same vendor, not yet by another one.
+- Four other model families read version 1.1.0. One (OpenAI) objected; its findings are fixed; it has read all of the fixes except the last one, for a chat file whose `messages` is not a list.
 
 Found something? The [open issues](https://github.com/tonydzi/hot-session-search/issues) are free to take, and pull requests are welcome.
 

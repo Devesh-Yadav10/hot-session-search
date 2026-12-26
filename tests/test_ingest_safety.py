@@ -85,7 +85,20 @@ class IngestSafetyTest(HotmemTest):
         (self.sessions / 'bad.jsonl').write_text(json.dumps(bad) + '\n', encoding='utf-8')
         self.assertIn('could not read 1 files', self.run_cli('ingest'))
         self.assertIn('s1.jsonl', self.run_cli('search', 'quokka'))
-        self.assertIn('could not be read', self.run_cli('search', 'wombat', rc=1))
+        self.assertIn('could not be read', self.run_cli('search', 'wombat', rc=4))
+
+    def test_broken_json_chat_is_reported_not_indexed_as_empty(self):
+        """Half a file from an interrupted write used to count as a session without messages."""
+        self.make(1)
+        (self.sessions / 'chat.json').write_text('{"messages": [{"role": "user", "content": "womb', encoding='utf-8')
+        self.assertIn('could not read 1 files', self.run_cli('ingest'))
+        self.run_cli('search', 'wombat', rc=4)
+        (self.sessions / 'chat.json').write_text('{"messages": {}}', encoding='utf-8')
+        self.assertIn('could not read 1 files', self.run_cli('ingest'))
+        whole = {'messages': [{'role': 'user', 'content': 'wombat note'}]}
+        (self.sessions / 'chat.json').write_text(json.dumps(whole), encoding='utf-8')
+        self.run_cli('ingest')
+        self.assertIn('chat.json', self.run_cli('search', 'wombat'))
 
     def raw(self, name, data):
         (self.sessions / name).write_bytes(data)

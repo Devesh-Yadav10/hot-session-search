@@ -1,12 +1,12 @@
 # Changelog
 
-## 1.1.0 (unreleased)
+## 1.1.0
 
 The first `ingest` after the upgrade reads every session file again.
 
 ### Changed
 
-- **`search` no longer returns 0 when nothing was found.** 1 means nothing found in a current index, 3 means there is no readable index, 4 means the index is stale, incomplete or empty. Unknown commands and queries without searchable words return 2. `stats` returns 3 instead of 1 without an index, and 4 when it is stale, incomplete or empty. See [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md).
+- **`search` no longer returns 0 when nothing was found.** 1 means nothing found in a current index, 3 means there is no readable index, 4 means the index is stale, incomplete or empty, or that a folder or file could not be read. Unknown commands and queries without searchable words return 2. `stats` returns 3 instead of 1 without an index, and 4 when it is stale, incomplete or empty. See [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md).
 - Results list the share of matched query words, and `auto` for automated runs. The path is still the last field.
 - The age of the index counts from the start of the last finished ingest, not from its end.
 
@@ -21,6 +21,7 @@ The first `ingest` after the upgrade reads every session file again.
 
 ### Fixed
 
+- A broken `.json` chat is reported as unreadable instead of being indexed as a session without messages.
 - One malformed or unreadable session file no longer stops the whole ingest.
 - A session holding half an emoji (a lone surrogate) or an object where a string belongs no longer aborts ingest.
 - A byte order mark no longer hides the first message of a file, and `.JSONL` in upper case is read.
