@@ -31,10 +31,10 @@ class HotmemCase(unittest.TestCase):
                                      'message': {'role': role, 'content': text}}))
         (self.sessions / (name + '.jsonl')).write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, rc=0):
         p = subprocess.run([sys.executable, str(HERE / 'hotmem.py'), *args], env=self.env,
                            capture_output=True, text=True, encoding='utf-8', timeout=60)
-        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.returncode, rc, p.stderr)
         return p.stdout
 
 
@@ -62,7 +62,7 @@ class TestLongMessages(HotmemCase):
         text = 'x' * 3990 + ' ' + secret + ' tail'
         self.write_session('sec', [('user', 'hello there'), ('assistant', text)])
         self.run_cli('ingest')
-        self.assertNotIn('AAAAAAAAAAAA', self.run_cli('search', 'AAAAAAAAAAAAAAAAAAAA'))
+        self.assertNotIn('AAAAAAAAAAAA', self.run_cli('search', 'AAAAAAAAAAAAAAAAAAAA', rc=1))
 
     def test_chunk_cap_is_enforced(self):
         sys.path.insert(0, str(HERE))
@@ -94,7 +94,7 @@ class TestUpgradeAndCrowding(HotmemCase):
         con.execute("INSERT INTO fts(rowid, text) VALUES(1, 'Use helm.')")
         con.commit()
         con.close()
-        self.assertNotIn('long.jsonl', self.run_cli('search', 'zanzibar'))
+        self.assertNotIn('long.jsonl', self.run_cli('search', 'zanzibar', rc=4))
         self.run_cli('ingest')                       # file is unchanged, but the index is old
         self.assertIn('long.jsonl', self.run_cli('search', 'zanzibar'))
 

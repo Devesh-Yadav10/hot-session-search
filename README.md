@@ -3,13 +3,13 @@
 Find anything you discussed with **any** coding agent in the last 14 days: Claude Code, Codex, Gemini CLI, or anything that writes JSONL. One Python file, stdlib only, SQLite full-text search. No LLM, no server, no API key.
 
 ```
-$ python3 hotmem.py search "hot search distillation"
+$ python3 hotmem.py search "invoice export timeout"
 hot search (last 14 days, index built 0 min ago):
-- [claude · 2026-11-26T13:33] how to store memory of all sessions | …hot search works even without distillation… | ~/.claude/projects/…/<session>.jsonl
-- [codex  · 2026-11-23T12:47] let's check how our RAG and brain search work | … | ~/.codex/sessions/2026/11/23/rollout-….jsonl
+- [claude · 2026-12-25T16:26 · 3/3 words] invoice export times out for big customers | The «invoice» «export» «timeout» comes from the PDF step. I moved it to a… | ~/.claude/projects/shop/invoices.jsonl
+- [claude · auto · 2026-12-26T20:26 · 3/3 words] Nightly invoice export check 2026-12-20 (+3 similar runs) | … | ~/.claude/projects/shop/nightly0.jsonl
 ```
 
-Measured on a real machine: 6,614 session files (4,457 Claude Code + 2,157 Codex) indexed in 21 s; incremental refresh 0.1 s.
+Measured on our own machines. Version 1.0: 6,614 session files (4,457 Claude Code + 2,157 Codex) indexed in 21 s, incremental refresh 0.1 s. Version 1.1 masks more secrets and is slower on a full build: 14,615 files in 110 s, against 37 s for 1.0 on the same files; a refresh with 4 changed files took 0.9 s.
 
 ## Idea in one minute
 
@@ -68,7 +68,23 @@ Add to `~/.claude/settings.json`:
 }
 ```
 
-On the first real prompt of each session it injects the top 3 related past sessions into context, so the agent sees "this was already done" before it starts. It never blocks or breaks a prompt.
+On the first real prompt of each session it injects the top 3 related past sessions into context, so the agent sees "this was already done" before it starts. It never blocks or breaks a prompt. If the index is missing or stale and nothing was found, it says so once instead of staying silent.
+
+## When it finds nothing
+
+An empty answer is only worth something if you know what was searched, so 1.1 tells the cases apart. Changes since 1.0 are in [CHANGELOG.md](CHANGELOG.md).
+
+**Freshness and exit codes.** `search` returns 0 when it found something, 1 when nothing was found in a current index, 3 when there is no readable index, and 4 when the index is stale, incomplete or empty and an empty answer proves nothing. [docs/freshness-and-exit-codes.md](docs/freshness-and-exit-codes.md)
+
+**Coverage.** `python3 hotmem.py coverage` compares the session files on disk with the index, per agent. It also names agents on this machine that are not searched at all. [docs/coverage.md](docs/coverage.md)
+
+**Safe ingest.** A killed ingest keeps its finished work, continues next time and is reported as `INCOMPLETE` until it is done. `ingest --budget 60` stops cleanly after about a minute. [docs/safe-ingest.md](docs/safe-ingest.md)
+
+## What it ranks and what it hides
+
+**Ranking.** A message with all your words beats a message repeating one of them. Automated runs are marked `auto`, ranked below human sessions and folded when they repeat; `search --all` turns this off. [docs/ranking.md](docs/ranking.md)
+
+**Secret masking.** Tokens, passwords and private keys are replaced with `[secret]` before text enters the index. It is a filter, not a guarantee. [docs/secret-masking.md](docs/secret-masking.md)
 
 ## Several machines, all harnesses, one search
 
@@ -80,7 +96,7 @@ desktop ~/.claude/projects  ─┘
 
 ```bash
 export HOTMEM_ROOTS="$HOME/sessions-all"      # ';' separates folders on Windows, ':' on mac/linux
-python3 hotmem.py ingest && python3 hotmem.py stats
+python3 hotmem.py ingest && python3 hotmem.py coverage
 ```
 
 ## Settings
@@ -89,19 +105,29 @@ python3 hotmem.py ingest && python3 hotmem.py stats
 |---|---|---|
 | `HOTMEM_DAYS` | `14` | window in days (by file modification time) |
 | `HOTMEM_ROOTS` | none | extra folders to index |
+| `HOTMEM_STALE_HOURS` | `3` | an index older than this is reported as stale |
 | `HOTMEM_DB` | `~/.hotmem/hotmem.db` | index file; delete it to rebuild from scratch |
 
 ## Honest limits
 
 - Keyword search with crude word-form matching (long words are matched by their first 5 letters, which helps Russian and other inflected languages). It is not semantic search.
 - A message longer than 4000 characters is indexed as several rows (cut at a newline or space), up to 10 rows per message. Text past 40000 characters of a single message is not indexed.
-- "Nothing found" means nothing in the indexed folders in the window, not that it never happened.
-- The index stays on your disk. Obvious API keys are masked on ingest, but transcripts can contain private data: do not commit `hotmem.db`.
+- "Nothing found" means nothing in the indexed folders in the window, not that it never happened. `coverage` lists those folders.
+- The index stays on your disk. Common secrets are masked on ingest, but masking misses some and transcripts can contain private data: do not commit `hotmem.db`.
 - Remove it: delete the folder, the cron line and `~/.hotmem`.
+
+## What is not verified yet
+
+- Windows and Linux: run on macOS only (Python 3.9 and 3.11).
+- Session formats of grok, mistral-vibe, kimi, muse and zcode were not tried with the parser. `hotmem.py coverage` shows `NO TEXT` when a format is not understood.
+- Secret masking is best effort: a password written in plain prose is not recognised.
+- Version 1.1.0 was reviewed by a second agent of the same vendor, not yet by another one.
+
+Found something? The [open issues](https://github.com/tonydzi/hot-session-search/issues) are free to take, and pull requests are welcome.
 
 ## How it is built
 
-`hotmem.py` (~300 lines): walks the roots, parses each JSONL message (Claude Code, Codex rollout, Gemini chat, generic `role/content`), skips injected system instructions, stores messages in SQLite FTS5, ranks by BM25 with a gentle age decay, groups hits by session. This is a one-file distillation of a larger hot-memory engine that runs across an 11-machine agent fleet.
+`hotmem.py` (about 1000 lines): walks the roots, parses each JSONL message (Claude Code, Codex rollout, Gemini chat, generic `role/content`), skips injected system instructions, stores messages in SQLite FTS5, ranks by BM25 with a gentle age decay and the share of matched words, groups hits by session. Tests: `python3 -m unittest` and `python3 -m unittest discover -s tests`, standard library only. This is a one-file distillation of a larger hot-memory engine that runs across several machines.
 
 ## Contributors
 
