@@ -962,8 +962,21 @@ def _fmt(hits, last, state=None, recent=None):
         lines.append('recent, last message within %g days:' % recent)
         if not any(h['group'] == 'main' for h in hits):
             lines.append('  nothing')
+    shown, sizes = {}, {}
+    if recent is not None:
+        for h in hits:
+            g = h['group']
+            shown[g] = shown.get(g, 0) + 1
+            sizes[g] = h['group_size']
+
+    def omitted(g):
+        count = sizes.get(g, 0) - shown.get(g, 0)
+        if count > 0:
+            lines.append('  ... %d more matching %s' % (count, 'files' if g == 'raw' else 'sessions'))
+
     for h in hits:
         if h['group'] != group:
+            omitted(group)
             group = h['group']
             lines.append(GROUP_TITLES[group])
         tags = [h['source']] + (['auto'] if h['auto'] else []) + [(h['ts'] or '')[:16]]
@@ -973,6 +986,7 @@ def _fmt(hits, last, state=None, recent=None):
             tags.append('%s %s ago' % ('file date' if h['file_date'] else 'last message', _ago(h['last_days'] * 86400)))
         title = h['title'][:80] + (' (+%d similar runs)' % h['similar'] if h['similar'] else '')
         lines.append('- [%s] %s | %s | %s' % (' · '.join(tags), title, h['snippet'].replace('\n', ' '), h['path']))
+    omitted(group)
     return '\n'.join(lines)
 
 
