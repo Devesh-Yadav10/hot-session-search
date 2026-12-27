@@ -46,7 +46,6 @@ Measured on 3,000 invented sessions with 300,000 messages (macOS, Python 3.9): 0
 - It searches the index and nothing else. Sessions outside `HOTMEM_DAYS` are not there, so raise that first.
 - The window itself still goes by file date. A synced old session can be in a 14-day index; `--recent` puts it in the older part.
 - "Two thirds of the words" is a rule of thumb. It was not tuned on a set of real questions.
-- A time with an offset, such as `+00:00`, is read as local time, so the age can be off by hours. Times ending in `Z` are exact.
 - The words `--recent` and `--deep` can no longer be search words. `--deep` works only together with `--recent`.
 
 ## Undo

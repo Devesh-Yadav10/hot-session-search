@@ -30,7 +30,7 @@ Env: HOTMEM_DB (default ~/.hotmem/hotmem.db), HOTMEM_DAYS (default 14), HOTMEM_R
      HOTMEM_NOTES, HOTMEM_RAW (off by default: folders of memory notes and of exported chats, see docs/).
 License MIT. github.com/tonydzi
 """
-import calendar
+import datetime
 import functools
 import glob
 import hashlib
@@ -927,11 +927,14 @@ def _fold_repeats(ranked):
 @functools.lru_cache(maxsize=8192)
 def _ts_epoch(ts):
     """Epoch seconds of a stored timestamp, or None when it cannot be parsed. Chunks of one message share a ts.
-    Agents write UTC with a trailing Z; a timestamp without a zone is read as local time."""
+    Explicit offsets and UTC (Z) identify an instant; a timestamp without a zone is read as local time."""
     try:
-        parsed = time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S')
-        return calendar.timegm(parsed) if ts.endswith('Z') else time.mktime(parsed)
-    except (ValueError, TypeError):
+        # Python 3.9 does not accept a trailing Z in fromisoformat.
+        if not isinstance(ts, str) or len(ts) < 19:
+            return None
+        parsed = datetime.datetime.fromisoformat(ts[:-1] + '+00:00' if ts.endswith('Z') else ts)
+        return parsed.timestamp()
+    except (ValueError, TypeError, OverflowError, OSError):
         return None
 
 
