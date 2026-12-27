@@ -549,7 +549,7 @@ def _why(e):
     return ' '.join(mask_secrets(_plain(text)).split())[:120]
 
 
-def _walk(root, cutoff, errors, source=''):
+def _walk(root, cutoff, errors, source='', skipped=None):
     """Yield (path, mtime, size) of session-like files under root modified since cutoff. Unreadable folders go to
     errors, a dict of path -> reason. Other files are skipped by name, before the slower stat call. For notes and raw evidence the age does not
     count, and hidden files and folders (.git, .obsidian) are skipped."""
@@ -563,9 +563,13 @@ def _walk(root, cutoff, errors, source=''):
         if timeless:
             subdirs[:] = [d for d in subdirs if not d.startswith('.')]
         for name in names:
-            if not name.lower().endswith(exts) or (timeless and name.startswith('.')):
+            if timeless and name.startswith('.'):
                 continue
             path = os.path.join(folder, name)
+            if not name.lower().endswith(exts):
+                if source == 'raw' and skipped is not None:
+                    skipped.add(path)
+                continue
             try:
                 st = os.stat(path)
             except FileNotFoundError:                         # deleted while we walk
@@ -618,12 +622,14 @@ def _ingest(con, quiet, budget):
         _put(con, 'incomplete', '{}')
         con.commit()
     found, errors, raw_json = {}, {}, 0
+    raw_skipped = set()
     for source, root in roots():
-        for path, mtime, size in _walk(root, cutoff, errors, source):
+        for path, mtime, size in _walk(root, cutoff, errors, source, raw_skipped):
             if _wanted(source, path):
                 found.setdefault(path, (source, mtime, size))
             elif source == 'raw' and path not in found:      # HOTMEM_ROOTS may read the same folder
                 raw_json += 1
+                raw_skipped.add(path)
     known = {p: (m, s, v) for p, m, s, v in con.execute('SELECT path, mtime, size, ver FROM files')}
     ageless = dict(con.execute("SELECT path, source FROM files WHERE source IN ('note', 'raw')"))
     # A folder that is offline or unreadable now is not proof that its sessions were deleted: keep them until they age out.
@@ -700,6 +706,16 @@ def _ingest(con, quiet, budget):
             print('\n'.join(['  ' + line for line in unread[:5]] + ['  ...'] * (len(unread) > 5)))
         if raw_json:
             print(RAW_JSON % raw_json)
+        skipped_counts = {}
+        for path in raw_skipped.difference(found):
+            name = os.path.basename(path).lower()
+            ext = next((suffix for suffix in ('.jsonl.gz', '.jsonl.zst') if name.endswith(suffix)),
+                       os.path.splitext(name)[1])
+            label = repr(mask_secrets(_plain(ext))) if ext else '(no extension)'
+            skipped_counts[label] = skipped_counts.get(label, 0) + 1
+        if skipped_counts:
+            print('HOTMEM_RAW: skipped files by extension: ' + ', '.join(
+                '%s: %d' % item for item in sorted(skipped_counts.items())))
         for env, _, p in missing_roots():
             print('%s folder not found or not open to you: %s' % (env, p))
     return OK
