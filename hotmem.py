@@ -75,7 +75,7 @@ DATE = re.compile(r'(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)
 MAX_FILE = 20 * 1024 * 1024                      # a bigger note or export is reported as unreadable, not cut silently
 MAX_TEXT = 4000        # one index row holds at most this many characters
 MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
-INDEX_VERSION = '3'      # bump when parsing or masking changes what is stored, so existing indexes are rebuilt
+INDEX_VERSION = '4'      # bump when parsing or masking changes what is stored, so existing indexes are rebuilt
 BATCH_FILES, BATCH_SECONDS = 200, 5.0   # ingest commits this often, so a killed run loses at most one batch
 LOCK_TIMEOUT = 1800      # a lock with no heartbeat for this long belongs to a dead run
 AUTO_WEIGHT = 0.3        # automated runs repeat the same words every day; rank them below human sessions
@@ -407,7 +407,7 @@ def parse_file(path):
         m = _msg(o)
         if not m:
             continue
-        role, text, ts, sid = m[0], _plain(m[1]), _plain(m[2]), _plain(m[3])
+        role, text, ts, sid = m[0], unicodedata.normalize('NFC', _plain(m[1])), _plain(m[2]), _plain(m[3])
         session = session or sid
         if role in SKIP_ROLES or not text or o.get('isMeta'):
             continue
@@ -770,6 +770,7 @@ def _terms(q):
     tokens: they are usually acronyms, and a prefix term would also match longer words starting with them. The case check has to happen before
     lower-casing, so it runs on the original query. Stopwords fall back to being searched only when the query has neither content words nor acronyms:
     otherwise a stopword next to an acronym would match every session containing the stopword."""
+    q = unicodedata.normalize('NFC', q)
     words = [w for w in re.findall(r'\w+', q.lower()) if len(w) >= 3]
     words = [w for w in words if w not in STOPWORDS]
     acronyms = ['"%s"' % w.lower() for w in re.findall(r'\w+', q) if len(w) == 2 and w.isupper() and w.isalpha()]
