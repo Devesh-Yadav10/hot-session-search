@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import unittest
+from contextlib import closing
 
 import hotmem
 from helpers import HotmemTest
@@ -102,14 +103,14 @@ class MaskingTest(HotmemTest):
         for name, secret in SECRETS.items():
             with self.subTest(name=name):
                 self.assertNotIn(secret.encode(), self.db.read_bytes())
-        with sqlite3.connect(str(self.db)) as con:
+        with closing(sqlite3.connect(str(self.db))) as con, con:
             con.execute('UPDATE fts SET text = ?', (text,))
             con.execute("UPDATE meta SET value='2' WHERE key='index_version'")
         self.run_cli('ingest')
         for name, secret in SECRETS.items():
             with self.subTest(name=name):
                 self.assertNotIn(secret.encode(), self.db.read_bytes())
-        with sqlite3.connect(str(self.db)) as con:
+        with closing(sqlite3.connect(str(self.db))) as con, con:
             self.assertEqual(con.execute('PRAGMA freelist_count').fetchone()[0], 0)
             self.assertIn('[secret]', con.execute('SELECT text FROM fts').fetchone()[0])
 
