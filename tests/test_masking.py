@@ -3,6 +3,7 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing
+from unittest.mock import patch
 
 import hotmem
 from helpers import HotmemTest
@@ -29,6 +30,9 @@ NAMED = {
     'export access_token=%s': 'deadbeefdeadbeef',
     'deploy --token %s --dry-run': 'deadbeefdeadbeef',
     'Authorization: Bearer %s': 'abc123def456ghi789',
+    'Bearer %s': 'abc123def456ghi789',
+    'bAsIc %s': 'abc123def456ghi789',
+    '--password %s': 'hunter2horse',
     'postgres://app:%s@db.example.com/shop': 'hunter2horse',
     'https://files.example.com/x?signature=%s&n=1': 'deadbeefdeadbeef',
     'redis://:%s@cache.example.com:6379': 'hunter2horse',
@@ -72,6 +76,15 @@ class MaskingTest(HotmemTest):
         for template, value in NAMED.items():
             with self.subTest(template):
                 self.assertEqual(hotmem.mask_secrets(template % value), template % '[secret]')
+
+    def test_bearer_and_basic_are_masked_after_rule_reordering(self):
+        # Adding a named separator rule ahead of Bearer/Basic must not skip those secrets.
+        rules = hotmem.NAMED_SECRETS[1:] + hotmem.NAMED_SECRETS[:1]
+        with patch.object(hotmem, 'NAMED_SECRETS', rules):
+            for prefix in ('Bearer', 'bAsIc'):
+                with self.subTest(prefix=prefix):
+                    text = prefix + ' ' + 'abc123' + 'def456ghi789'
+                    self.assertEqual(hotmem.mask_secrets(text), prefix + ' [secret]')
 
     def test_ordinary_text_is_kept(self):
         for text in KEPT:
