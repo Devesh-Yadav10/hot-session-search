@@ -131,7 +131,7 @@ python3 hotmem.py ingest && python3 hotmem.py coverage
 ## What is not verified yet
 
 - Windows and Linux: run on macOS only (Python 3.9 and 3.11).
-- Session formats of grok, mistral-vibe, kimi, muse and zcode were not tried with the parser. `hotmem.py coverage` shows `NO TEXT` when a format is not understood.
+- Session formats of grok, kimi, muse and zcode were not tried with the parser. Mistral Vibe's legacy `messages.jsonl` layout is covered by an invented fixture using `HOTMEM_ROOTS`; other Vibe formats have not been verified. `hotmem.py coverage` shows `NO TEXT` when a format is not understood.
 - Secret masking is best effort: a password written in plain prose is not recognised.
 - `--recent`, `HOTMEM_NOTES` and `HOTMEM_RAW` were tested on invented files only. The two-thirds rule that decides when a recent session is enough was not measured on real questions, and no person outside the project has reviewed this code yet.
 - Four other model families read version 1.1.0. One (OpenAI) objected; its findings are fixed; it has read all of the fixes except the last one, for a chat file whose `messages` is not a list.

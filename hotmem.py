@@ -171,13 +171,17 @@ def mask_secrets(text):
     ends = [m.end() for m in KEY_END.finditer(text)] if 'PRIVATE KEY' in text else []
     if ends:                                             # look no further than the last END: a file full of BEGIN lines
         text = KEY_BLOCK.sub('[secret]', text[:ends[-1]]) + text[ends[-1]:]         # would take hours otherwise
-    if any(h in text for h in SECRET_HINTS):
+    if any(map(text.__contains__, SECRET_HINTS)):
         text = SECRET_RE.sub('[secret]', text)
     low = text.lower()
-    for hints, rx in NAMED_SECRETS:
-        if any(h in low for h in hints):
+    # Only Bearer/Basic can match without a colon, equals sign or double hyphen.
+    rules = NAMED_SECRETS
+    if ':' not in text and '=' not in text and '--' not in text:
+        rules = (rule for rule in NAMED_SECRETS if 'bearer' in rule[0] and 'basic' in rule[0])
+    for hints, rx in rules:
+        if any(map(low.__contains__, hints)):
             text = rx.sub(lambda m: m.group(1) + '[secret]', text)
-    return LONG_RUN.sub(_mask_long, text)
+    return LONG_RUN.sub(_mask_long, text) if len(text) >= 40 else text
 
 
 def _folders(env):
