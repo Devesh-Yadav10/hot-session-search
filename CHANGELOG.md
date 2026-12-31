@@ -13,6 +13,8 @@
 
 ### Changed
 
+- Recent-first search reports matching results omitted beyond the limit of each printed part; plain search output is unchanged.
+
 - The message about a missing `HOTMEM_ROOTS` folder now ends in "not found or not open to you".
 - `--recent` and `--deep` are options of `search` and no longer search words.
 
