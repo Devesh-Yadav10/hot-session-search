@@ -75,7 +75,7 @@ DATE = re.compile(r'(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)
 MAX_FILE = 20 * 1024 * 1024                      # a bigger note or export is reported as unreadable, not cut silently
 MAX_TEXT = 4000        # one index row holds at most this many characters
 MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
-INDEX_VERSION = '5'      # bump when parsing or masking changes what is stored, so existing indexes are rebuilt
+INDEX_VERSION = '6'      # bump when parsing or masking changes what is stored, so existing indexes are rebuilt
 BATCH_FILES, BATCH_SECONDS = 200, 5.0   # ingest commits this often, so a killed run loses at most one batch
 LOCK_TIMEOUT = 1800      # a lock with no heartbeat for this long belongs to a dead run
 AUTO_WEIGHT = 0.3        # automated runs repeat the same words every day; rank them below human sessions
@@ -122,6 +122,13 @@ _WORD = r'(?!(?:true|false|none|null)[)\]}.:`*\\]*(?:[\s&"\'<>,;]|$))' + _CALL  
 _PLAIN = r'(?!\d{1,9}[)\]}.:`*\\]*(?:[\s&"\'<>,;]|$))' + _WORD                                   # nor a counter: 4000
 # Named secrets are masked by their NAME, whatever the value looks like. Each regex keeps group 1.
 NAMED_SECRETS = [                                      # (one of these words must be present, regex)
+    (('otp', 'one-time', 'one_time', 'one time', 'verification', '2fa', 'mfa', 'token', 'api'), re.compile(
+        # An explicit authentication/one-time code has stronger context than bare "token: 4000".
+        r'(?i)((?:\b(?:totp|otp|(?:one[-_ ]time|verification|2fa|mfa)[-_ ]?(?:code|password|token)'
+        r'|(?:access|auth|bearer)[-_]?token|api[-_]?key)\b' + _SEP
+        + r'|--(?:totp|otp|verification-code|one-time-code|2fa-code|mfa-code|(?:access|auth|bearer)-?token|token|api-?key)'
+        r'(?:[ \t]+|=)["\x27\x60]*))'
+        r'[0-9]{4,9}(?=[)"\x27\x60\]}.:\s&,;<>]|$)')),
     (('bearer', 'basic'), re.compile(
         r'(?i)(\b(?:Bearer|Basic)\s+)(?=[^\s]*\d)[A-Za-z0-9._~+/-]{12,}=*')),
     (('://',), re.compile(                             # scheme://user:password@host, the user may be empty
