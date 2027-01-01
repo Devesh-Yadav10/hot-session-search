@@ -1311,6 +1311,9 @@ def main(argv):
         if cmd == 'coverage':
             return coverage(args)
         if cmd == 'stats':
+            if args:
+                print('usage: hotmem.py stats')
+                return USAGE
             return stats()
     except sqlite3.Error as e:
         print('index not readable: %s (%s). If it is not just busy, delete the file and run ingest' % (DB, e))
