@@ -40,6 +40,13 @@ class HotmemCase(unittest.TestCase):
         return p.stdout
 
 
+class TestStatsUsage(HotmemCase):
+    def test_stats_rejects_extra_arguments_before_index_lookup(self):
+        for arg in ('--json', 'extra'):
+            with self.subTest(arg=arg):
+                self.assertIn('usage: hotmem.py stats', self.run_cli('stats', arg, rc=2))
+
+
 class TestSearchUsage(HotmemCase):
     def test_query_validation_precedes_index_lookup(self):
         for args in [("--all",), ("--recent=7", "--deep"), ("... ",)]:
