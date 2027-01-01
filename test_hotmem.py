@@ -47,6 +47,17 @@ class TestStatsUsage(HotmemCase):
                 self.assertIn('usage: hotmem.py stats', self.run_cli('stats', arg, rc=2))
 
 
+class TestTimeSettings(HotmemCase):
+    def test_nonfinite_settings_use_defaults_without_silencing_staleness(self):
+        self.env.update(HOTMEM_DAYS='NaN', HOTMEM_STALE_HOURS='1e999')
+        code = 'import hotmem; print(hotmem.DAYS, hotmem.STALE_HOURS)'
+        result = subprocess.run([sys.executable, '-c', code], cwd=HERE, env=self.env,
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), '14.0 3.0')
+        self.assertIn('HOTMEM_DAYS', result.stderr)
+        self.assertIn('HOTMEM_STALE_HOURS', result.stderr)
+
+
 class TestSearchUsage(HotmemCase):
     def test_query_validation_precedes_index_lookup(self):
         for args in [("--all",), ("--recent=7", "--deep"), ("... ",)]:
