@@ -38,6 +38,7 @@ import glob
 import hashlib
 import heapq
 import json
+import math
 import os
 import re
 import socket
@@ -55,7 +56,10 @@ DB = Path(os.environ.get('HOTMEM_DB', HOME / '.hotmem' / 'hotmem.db'))
 def _env_number(name, default):
     """A typo in a setting must not crash the hook or look like exit code 1, "nothing found"."""
     try:
-        return float(os.environ.get(name) or default)
+        value = float(os.environ.get(name) or default)
+        if not math.isfinite(value):
+            raise ValueError
+        return value
     except ValueError:
         print('%s is not a number, using %g' % (name, default), file=sys.stderr)
         return float(default)
