@@ -1,6 +1,6 @@
 # hot-session-search
 
-Find anything you discussed with **any** coding agent in the last 14 days: Claude Code, Codex, Gemini CLI, or anything that writes JSONL. One Python file, stdlib only, SQLite full-text search. No LLM, no server, no API key.
+Find anything you discussed with **any** coding agent in the last 14 days: Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or anything that writes JSONL. One Python file, stdlib only, SQLite full-text search. No LLM, no server, no API key.
 
 ```
 $ python3 hotmem.py search "invoice export timeout"
@@ -13,7 +13,7 @@ Measured on our own machines. Version 1.0: 6,614 session files (4,457 Claude Cod
 
 ## Idea in one minute
 
-1. **One place.** Every agent already saves full transcripts on disk (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/tmp`). Nothing to export. If you have several machines, sync those folders into one folder (Syncthing works well) and add it to `HOTMEM_ROOTS`.
+1. **One place.** Every agent already saves full transcripts on disk (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/tmp`, `~/.gemini/antigravity/brain`, `~/.gemini/antigravity-cli/brain`, `~/.cursor/projects`). Nothing to export. If you have several machines, sync those folders into one folder (Syncthing works well) and add it to `HOTMEM_ROOTS`.
 2. **A hot window.** Only the last 14 days are indexed. That keeps the index small and fast, and it means you do not need perfect cleanup.
 3. **Distillation is optional.** Distillation turns a long noisy session into a few clean sentences, so with thousands of sessions you get the one right answer instead of hundreds of near-misses. It is better, but it takes time and you will forget to run it. Inside a 14-day window you do not need it: the trash bin has not gone to the city dump yet, so you can still dig out the gold watch by hand. Distill later for long-term memory; search raw for the hot window.
 
