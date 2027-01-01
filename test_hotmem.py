@@ -38,6 +38,14 @@ class HotmemCase(unittest.TestCase):
         return p.stdout
 
 
+class TestSearchUsage(HotmemCase):
+    def test_query_validation_precedes_index_lookup(self):
+        for args in [("--all",), ("--recent=7", "--deep"), ("... ",)]:
+            with self.subTest(args=args):
+                self.assertIn("no searchable words", self.run_cli("search", *args, rc=2))
+        self.assertIn("no index", self.run_cli("search", "invoice", rc=3))
+
+
 class TestLongMessages(HotmemCase):
     def test_word_after_the_first_4000_chars_is_found(self):
         # the reproduction from issue #3: 4845 chars, the unique word only at the tail

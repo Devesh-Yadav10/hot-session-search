@@ -1083,12 +1083,12 @@ def search_cli(args):
         print('usage: hotmem.py search [--all] [--recent DAYS [--deep]] WORDS')
         return USAGE
     q = ' '.join(args)
-    if not DB.exists():
-        print('no index at %s, so this is not an answer. Run: python3 hotmem.py ingest' % DB)
-        return NO_INDEX
     if not _terms(q):
         print('nothing found: the query has no searchable words (3+ letters, or an upper-case pair like CI)')
         return USAGE
+    if not DB.exists():
+        print('no index at %s, so this is not an answer. Run: python3 hotmem.py ingest' % DB)
+        return NO_INDEX
     hits, last = search(q, everything=everything, recent=recent)
     state = _state()
     if hits:
