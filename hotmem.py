@@ -38,6 +38,7 @@ import glob
 import hashlib
 import heapq
 import json
+import math
 import os
 import re
 import socket
@@ -1105,7 +1106,8 @@ def search_cli(args):
         i = args.index('--recent')
         if i + 1 < len(args) and re.fullmatch(r'\d+(\.\d+)?', args[i + 1]):
             recent = float(args[i + 1])
-            del args[i:i + 2]
+            if math.isfinite(recent):
+                del args[i:i + 2]
     if '--recent' in args or (deep and recent is None):
         print('usage: hotmem.py search [--all] [--recent DAYS [--deep]] WORDS')
         return USAGE
@@ -1303,7 +1305,9 @@ def main(argv):
             if not args:
                 return ingest()
             if len(args) == 2 and args[0] == '--budget' and re.fullmatch(r'\d+(\.\d+)?', args[1]):
-                return ingest(budget=float(args[1]))
+                budget = float(args[1])
+                if math.isfinite(budget):
+                    return ingest(budget=budget)
             print('usage: hotmem.py ingest [--budget SECONDS]')
             return USAGE
         if cmd == 'search' and args:
