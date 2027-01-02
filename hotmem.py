@@ -377,6 +377,8 @@ def _iter_objects(path, skipped):
                 if isinstance(m, dict):
                     m.setdefault('sessionId', sid)
                     yield m
+                else:
+                    skipped[0] += 1
 
 
 def _chunks(text, most=MAX_CHUNKS):
