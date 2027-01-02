@@ -512,7 +512,7 @@ def parse_text(path, source):
     # NFC: macOS file names and some exports store a letter and its accent apart, and a search would then miss them
     name, stem = unicodedata.normalize('NFC', path.name), unicodedata.normalize('NFC', path.stem)
     text = unicodedata.normalize('NFC', text.replace('\r\n', '\n').replace('\r', '\n')).strip()
-    front = re.match(r'---\n(.*?)\n---(?:\n|$)', text, re.S)
+    front = re.match(r'---\n(.*?)(?<=\n)---(?:\n|$)', text, re.S)
     head = front.group(1) if front else ''
     named = re.search(r'(?mi)^(?:name|title):[ \t]*(\S.*)$', head) \
         or re.search(r'(?m)^#{1,6}[ \t]+(\S.*)$', text[front.end():] if front else text)
